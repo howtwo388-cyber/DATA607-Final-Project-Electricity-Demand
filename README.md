@@ -62,3 +62,6 @@ The necessary datasets are included in the data directory. API credentials are n
 ## Artificial Intelligence Disclosure
 
 ChatGPT and Posit Assistant were used to support code development, documentation, visualization, and project review. The author is responsible for validating the results and interpreting the findings.
+## Published Report
+
+[View the complete final project on RPubs](https://rpubs.com/howtwo3/DATA607-Final-Project-Electricity-Demand)
