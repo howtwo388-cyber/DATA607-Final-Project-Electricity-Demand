@@ -1,0 +1,55 @@
+
+
+.reveal {
+  background-color: #0B192C;
+}
+
+.research-question {
+  text-align: center;
+  margin: 60px auto 45px;
+  max-width: 1250px;
+  font-size: 42px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.study-period {
+  text-align: center;
+  color: #71D5E5;
+  font-size: 28px;
+  margin-bottom: 65px;
+}
+
+.objectives-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 30px;
+  width: 100%;
+}
+
+.objective-card {
+  background: #152B42;
+  border: 1px solid #29465F;
+  border-radius: 18px;
+  padding: 30px 20px;
+  text-align: center;
+}
+
+.objective-number {
+  font-size: 65px;
+  font-weight: bold;
+  margin-bottom: 20px;
+}
+
+.objective-title {
+  font-size: 30px;
+  font-weight: bold;
+  margin-bottom: 15px;
+}
+
+.objective-description {
+  font-size: 25px;
+  color: #AEC0D5;
+  line-height: 1.4;
+}
+
