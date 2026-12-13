@@ -1,0 +1,1154 @@
+---
+title: "The Relationship Between Temperature and Electricity Demand in New York City"
+subtitle: "DATA 607 Final Project | Approach and Codebase"
+author: "Patricio Romero"
+date: today
+
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: true
+    code-summary: "Show code"
+    embed-resources: true
+    page-layout: article
+    mainfont: "Arial"
+    fontsize: 11pt
+    css: styles.css
+
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{r setup, include=FALSE}
+library(tidyverse)
+library(lubridate)
+library(knitr)
+library(broom)
+library(sandwich)
+library(lmtest)
+
+ny_tz <- "America/New_York"
+start_utc <- with_tz(ymd_hms("2025-01-01 00:00:00", tz = ny_tz), "UTC")
+end_utc <- with_tz(ymd_hms("2026-01-01 00:00:00", tz = ny_tz), "UTC")
+expected_hours <- seq(start_utc, end_utc - hours(1), by = "hour")
+stopifnot(length(expected_hours) == 8760L)
+dir.create("data/processed", recursive = TRUE, showWarnings = FALSE)
+```
+
+## Introduction
+
+Electricity is an important part of daily life in New York City (NYC). Electricity demand changes throughout the day and year depending on different factors, such as outdoor temperature, weather conditions, and daily activities.
+
+During hot weather, electricity demand may increase because people use more air conditioning. During cold weather, people may also use more electricity for heating. This means that the relationship between temperature and electricity demand may not be linear.
+
+I chose this topic because of my background in electrical engineering and my interest in using data science to better understand electrical systems.
+
+For this project, I analyze hourly electricity demand and outdoor temperature in New York City during 2025. I use the U.S. Energy Information Administration (EIA) and the National Oceanic and Atmospheric Administration (NOAA) as data sources. Both datasets are obtained through Application Programming Interfaces (APIs). NOAA observations come from John F. Kennedy (JFK) International Airport. The original New York Independent System Operator (NYISO) downloads are retained for comparison with EIA.
+
+Using R, I collect, clean, organize, and combine both datasets. I use statistical tests, visualizations, and regression models to study this relationship.
+
+The main goal of this project is to identify electricity demand patterns during different weather conditions and understand how these patterns may help with energy planning in New York City.
+
+## Project Objectives
+
+### General Objective
+
+To measure how hourly electricity demand in megawatts (MW) in New York City varied with outdoor temperature in degrees Fahrenheit (°F) during 2025.
+
+### Specific Objectives
+
+- Collect hourly electricity demand and temperature data from the EIA and NOAA APIs.
+- Compare EIA demand records with the original NYISO data.
+- Clean, organize, and combine both datasets using R.
+- Identify electricity demand patterns during different seasons and times of the day.
+- Determine if electricity demand increases during hot and cold weather.
+- Compare how electricity demand changes during hot and cold weather.
+- Use statistical tests to evaluate the relationship between temperature and electricity demand.
+- Develop and compare linear and quadratic regression models.
+- Understand how the results may help with electrical engineering and energy planning.
+
+
+## Research Questions
+
+### Main Research Question
+
+How much does hourly electricity demand (MW) change with a 1°F change in outdoor temperature in NYC during 2025?
+
+### Secondary Research Questions
+
+1. Does electricity demand increase during extreme temperatures?
+2. Does demand increase more during hot weather than cold weather?
+3. How does the temperature-demand relationship vary by season?
+4. How does electricity demand vary by time of day?
+5. Does quadratic regression perform better than linear regression?
+
+## Research Hypotheses
+
+I expect electricity demand to be higher during hot and cold weather and lower during mild weather because of cooling and heating needs.
+
+### Null Hypothesis ($H_0$)
+
+The null hypothesis is the assumption tested against the observed evidence. Here, the quadratic coefficient is zero or negative, indicating no positive curvature in the modeled temperature-demand relationship.
+
+### Alternative Hypothesis ($H_1$)
+
+The alternative hypothesis represents the proposed relationship: the quadratic coefficient is positive.
+
+### Significance Level
+
+A significance level of 0.05 (5%) will be used to test the hypothesis. The p-value is the probability, under the null model at its boundary, of obtaining a test statistic at least as extreme in the direction of the alternative. A p-value below 0.05 leads to rejection of the null hypothesis.
+
+$$
+H_0: \beta_2 \leq 0
+$$
+
+$$
+H_1: \beta_2 > 0
+$$
+
+Here $\beta_2$ is the coefficient of squared Fahrenheit temperature, measured in MW/°F².
+
+## Data Sources
+
+This project uses two public data APIs to study electricity demand and outdoor temperature during 2025. EIA provides energy statistics for the United States, including records for the NYISO New York City load zone (Zone J, identified as ZONJ in EIA). NYISO operates the New York State electricity grid and wholesale electricity markets. NOAA provides weather observations through its National Centers for Environmental Information (NCEI). The weather dataset used here is Local Climatological Data, Version 2 (LCDv2).
+
+```{r}
+knitr::kable(
+  tibble(
+    Dataset = c("Electricity demand", "Weather observations"),
+    Source = c("EIA – New York City (ZONJ)", "NOAA – JFK International Airport"),
+    `Main variable` = c("Electricity demand", "Outdoor temperature"),
+    Unit = c("MW", "°F")
+  ),
+  caption = "Table 1. Data sources and analysis variables"
+)
+```
+
+EIA reports electrical energy in megawatt-hours (MWh), while electricity demand is power measured in megawatts (MW). Dividing the energy recorded over a one-hour interval by one hour gives the average demand in MW. NOAA supplies metric temperature readings. I keep the original files unchanged and use Fahrenheit for the analysis.
+
+**Official Sources**
+
+- [EIA – Regional Transmission Organization (RTO) Region and Subregion Data API](https://api.eia.gov/v2/electricity/rto/region-sub-ba-data/data/)
+- [NOAA – Local Climatological Data API](https://www.ncei.noaa.gov/access/services/data/v1)
+- [NYISO – Original Zone J data used for comparison](https://mis.nyiso.com/public/P-58Blist.htm)
+
+
+## Data Acquisition
+
+The API requests return data in JavaScript Object Notation (JSON) format. The extracts are saved as Comma-Separated Values (CSV) files in `data/api/` for processing in R. The report reads these saved files, so rendering does not call the APIs or require a key. The download code is included for reproducibility but is not executed during rendering.
+
+Coordinated Universal Time (UTC) is used to align the data across Eastern Standard Time (EST) and Eastern Daylight Time (EDT). The EIA period is an hour-ending UTC timestamp. I request the UTC range that covers the 2025 New York local calendar. NOAA `DATE` values are already UTC. The NOAA request includes January 1, 2026 as a boundary day; only observations that fall in New York during 2025 are used.
+
+### EIA Electricity Data
+
+The following request retrieves hourly electricity records for NYISO Zone J, the New York City load zone, over the 2025 local calendar year. The EIA API uses pages of up to 5,000 records in this request, so the code retrieves additional pages until all reported records are collected. It checks the record count and duplicate periods before saving the original CSV extract. The API key is read from an environment variable rather than written in the report.
+
+```{r}
+#| eval: false
+
+dir.create("data/api", recursive = TRUE, showWarnings = FALSE)
+eia_endpoint <- "https://api.eia.gov/v2/electricity/rto/region-sub-ba-data/data/"
+eia_key <- Sys.getenv("EIA_API_KEY")
+if (!nzchar(eia_key)) stop("Set EIA_API_KEY in the environment before downloading.")
+
+page_size <- 5000L
+fetch_eia_page <- function(offset) {
+  response <- tryCatch(
+    httr2::request(eia_endpoint) |>
+      httr2::req_url_query(
+        api_key = eia_key,
+        frequency = "hourly",
+        `data[0]` = "value",
+        `facets[parent][]` = "NYIS",
+        `facets[subba][]` = "ZONJ",
+        start = "2025-01-01T06",
+        end = "2026-01-01T05",
+        `sort[0][column]` = "period",
+        `sort[0][direction]` = "asc",
+        offset = offset,
+        length = page_size
+      ) |>
+      httr2::req_timeout(90) |>
+      httr2::req_perform(),
+    error = function(e) NULL
+  )
+
+  if (is.null(response) || httr2::resp_status(response) != 200) {
+    stop("EIA request failed; response details are hidden to protect credentials.")
+  }
+
+  body <- httr2::resp_body_json(response, simplifyVector = TRUE)
+  list(
+    total = as.integer(body$response$total),
+    data = tibble::as_tibble(body$response$data)
+  )
+}
+
+first_page <- fetch_eia_page(0L)
+offsets <- if (first_page$total > page_size) {
+  seq(page_size, first_page$total - 1L, by = page_size)
+} else {
+  integer()
+}
+eia_download <- dplyr::bind_rows(
+  c(list(first_page$data), lapply(offsets, fetch_eia_page) |> lapply(`[[`, "data"))
+) |>
+  dplyr::arrange(period)
+
+stopifnot(nrow(eia_download) == first_page$total,
+          !anyDuplicated(eia_download$period))
+readr::write_csv(eia_download, "data/api/EIA_NYC_2025_Raw.csv")
+```
+
+### NOAA Weather Data
+
+JFK International Airport (station USW00094789) is used as a consistent source of local outdoor temperature observations. The NOAA Access Data Service request retrieves hourly dry-bulb temperature observations in metric units, including a boundary day to cover the complete New York local year. The response is preserved as JSON and exported as CSV. During cleaning, temperatures are converted to Fahrenheit for consistency with the units commonly used in the United States.
+
+```{r}
+#| eval: false
+
+dir.create("data/api", recursive = TRUE, showWarnings = FALSE)
+noaa_endpoint <- "https://www.ncei.noaa.gov/access/services/data/v1"
+noaa_response <- httr2::request(noaa_endpoint) |>
+  httr2::req_url_query(
+    dataset = "local-climatological-data-v2",
+    stations = "USW00094789",
+    startDate = "2025-01-01",
+    endDate = "2026-01-01",
+    dataTypes = "HourlyDryBulbTemperature",
+    units = "metric",
+    format = "json"
+  ) |>
+  httr2::req_timeout(120) |>
+  httr2::req_perform()
+
+writeLines(
+  httr2::resp_body_string(noaa_response),
+  "data/api/noaa_lcdv2_2025_local_year.json",
+  useBytes = TRUE
+)
+noaa_download <- tibble::as_tibble(
+  httr2::resp_body_json(noaa_response, simplifyVector = TRUE)
+)
+readr::write_csv(noaa_download, "data/api/noaa_lcdv2_2025_local_year.csv")
+```
+
+### Data Loading and Preview
+
+The saved CSV files are checked for availability and imported into R as character fields to preserve the original values before validation. The following tables display the last six records from each source to illustrate their timestamps, location identifiers, energy values, and temperature readings. The NOAA preview includes the boundary day and converts temperature to Fahrenheit for display only.
+
+```{r}
+api_files <- c("data/api/EIA_NYC_2025_Raw.csv",
+               "data/api/noaa_lcdv2_2025_local_year.csv")
+if (!all(file.exists(api_files))) {
+  stop("Missing API extracts: ", paste(api_files[!file.exists(api_files)], collapse = ", "),
+       ". Run the download chunks or restore the saved files first.")
+}
+eia_api_raw <- readr::read_csv(
+  "data/api/EIA_NYC_2025_Raw.csv",
+  col_types = readr::cols(.default = readr::col_character()),
+  show_col_types = FALSE
+)
+noaa_api_raw <- readr::read_csv(
+  "data/api/noaa_lcdv2_2025_local_year.csv",
+  col_types = readr::cols(.default = readr::col_character()),
+  show_col_types = FALSE
+)
+```
+
+
+```{r}
+eia_api_raw %>% arrange(period) %>% tail(6) %>%
+  transmute(`Period ending (UTC)` = period, Zone = subba,
+            `Energy (MWh)` = as.numeric(value)) %>%
+  knitr::kable(caption = "Table 2. Latest six raw EIA API records")
+noaa_api_raw %>% arrange(DATE) %>% tail(6) %>%
+  transmute(`Observation time (UTC)` = DATE, Station = STATION,
+            `Temperature (°F)` = suppressWarnings(as.numeric(HourlyDryBulbTemperature)) * 9/5 + 32) %>%
+  knitr::kable(digits = 2, caption = "Table 3. Latest six NOAA observations, including the boundary day; converted for display only")
+```
+
+## Data Cleaning and Validation
+
+I keep electricity records for Zone J and weather observations for JFK Airport. EIA timestamps mark the end of each hourly interval in UTC. I subtract one hour to label the start of each interval. NOAA LCDv2 hourly observation timestamps are treated as UTC, consistent with the prior source validation. No fixed five-hour shift is applied. New York local time is used only for the study-year filter and time variables.
+
+### Electricity Demand
+
+The code checks the source fields, zone identifiers, measurement units, and timestamps. It removes invalid and out-of-period records and checks that each cleaned hour is unique.
+
+```{r}
+stopifnot(all(c("period", "parent", "subba", "value", "value-units") %in% names(eia_api_raw)))
+stopifnot(nrow(eia_api_raw) > 0,
+          all(eia_api_raw$parent == "NYIS"),
+          all(eia_api_raw$subba == "ZONJ"),
+          all(tolower(eia_api_raw$`value-units`) == "megawatthours"))
+
+eia_original <- eia_api_raw %>%
+  transmute(
+    period,
+    datetime = ymd_h(period, tz = "UTC") - hours(1),
+    demand_mw = suppressWarnings(as.numeric(value)) / 1
+  )
+
+eia_hourly <- eia_original %>%
+  filter(!is.na(datetime), is.finite(demand_mw), demand_mw > 0,
+         datetime >= start_utc, datetime < end_utc) %>%
+  distinct(datetime, demand_mw) %>%
+  arrange(datetime)
+
+# Conflicting values for one EIA hour must be reviewed, not averaged.
+stopifnot(!anyDuplicated(eia_hourly$datetime),
+          all(eia_hourly$datetime %in% expected_hours))
+```
+
+EIA reports energy in MWh. For a one-hour interval, dividing by one hour gives average demand in MW. Unlike the original NYISO five-minute data, each valid EIA record already represents one hour.
+
+### Outdoor Temperature
+
+The code validates the station and temperature fields, converts Celsius to Fahrenheit, and combines valid observations into hourly averages for matching with electricity demand.
+
+```{r}
+stopifnot(all(c("STATION", "DATE", "HourlyDryBulbTemperature") %in% names(noaa_api_raw)))
+stopifnot(nrow(noaa_api_raw) > 0, all(noaa_api_raw$STATION == "USW00094789"))
+
+noaa_original <- noaa_api_raw %>%
+  transmute(
+    source_datetime = DATE,
+    datetime = ymd_hms(DATE, tz = "UTC", quiet = TRUE),
+    temperature_c = suppressWarnings(as.numeric(HourlyDryBulbTemperature)),
+    temperature_f = temperature_c * 9/5 + 32
+  )
+
+noaa_clean <- noaa_original %>%
+  filter(!is.na(datetime), is.finite(temperature_f),
+         between(temperature_f, -58, 122),
+         datetime >= start_utc, datetime < end_utc) %>%
+  distinct(datetime, temperature_f) %>%
+  group_by(datetime) %>%
+  summarise(temperature_f = mean(temperature_f), .groups = "drop") %>%
+  arrange(datetime)
+
+noaa_hourly <- noaa_clean %>%
+  mutate(datetime = floor_date(datetime, "hour")) %>%
+  group_by(datetime) %>%
+  summarise(temperature_f = mean(temperature_f), .groups = "drop") %>%
+  arrange(datetime)
+
+stopifnot(!anyDuplicated(noaa_hourly$datetime),
+          all(noaa_hourly$datetime %in% expected_hours))
+```
+
+Missing and invalid temperatures are removed. Repeated observations at the same timestamp are combined first, then the available observations within each hour are averaged. No missing hourly temperature is imputed.
+
+### Data Validation
+
+The following tables summarize missing measurements, repeated timestamps, valid hourly records, and the coverage of each source. The missing EIA intervals are also identified for transparency.
+
+```{r}
+validation <- tibble(
+  Dataset = c("EIA", "NOAA"),
+  `Zone or station` = c("NYIS / ZONJ", "JFK / USW00094789"),
+  `Raw records` = c(nrow(eia_original), nrow(noaa_original)),
+  `Missing raw timestamps` = c(sum(is.na(eia_original$datetime)),
+                               sum(is.na(noaa_original$datetime))),
+  `Missing raw measurements` = c(sum(is.na(eia_original$demand_mw)),
+                                 sum(is.na(noaa_original$temperature_f))),
+  `Invalid raw records` = c(
+    sum(is.na(eia_original$datetime) | !is.finite(eia_original$demand_mw) |
+          eia_original$demand_mw <= 0),
+    sum(is.na(noaa_original$datetime) | !is.finite(noaa_original$temperature_f) |
+          !between(noaa_original$temperature_f, -58, 122))
+  ),
+  `Repeated raw timestamps` = c(
+    sum(duplicated(na.omit(eia_original$datetime))),
+    sum(duplicated(na.omit(noaa_original$datetime)))
+  ),
+  `Valid hourly records` = c(nrow(eia_hourly), nrow(noaa_hourly)),
+  `Duplicate cleaned hours` = c(sum(duplicated(eia_hourly$datetime)),
+                                sum(duplicated(noaa_hourly$datetime)))
+)
+knitr::kable(validation, caption = "Table 4. Raw and cleaned data validation")
+
+source_coverage <- tibble(
+  Dataset = c("EIA", "NOAA"),
+  `Expected hours` = length(expected_hours),
+  `Available hours` = c(nrow(eia_hourly), nrow(noaa_hourly))
+) %>%
+  mutate(`Missing hours` = `Expected hours` - `Available hours`,
+         `Coverage (%)` = 100 * `Available hours` / `Expected hours`)
+knitr::kable(source_coverage, digits = 2, caption = "Table 5. 2025 New York local-year coverage by source")
+
+missing_eia <- tibble(datetime = expected_hours) %>%
+  anti_join(eia_hourly, by = "datetime") %>%
+  transmute(`Hour start (UTC)` = format(datetime, "%Y-%m-%d %H:%M", tz = "UTC"),
+            `EIA period ending (UTC)` = format(datetime + hours(1), "%Y-%m-%dT%H", tz = "UTC"),
+            `Hour start (New York)` = format(datetime, "%Y-%m-%d %H:%M %Z", tz = ny_tz))
+knitr::kable(missing_eia, caption = "Table 6. Missing EIA intervals")
+```
+
+Raw counts include any requested boundary observations. Coverage counts include only the 2025 New York local calendar. The original API test found two unavailable EIA periods; the table above identifies any gaps in the saved extract.
+
+### Latest Cleaned Electricity Demand Records
+
+The latest six cleaned records show the hourly demand and corresponding UTC and New York local timestamps after validation.
+
+```{r}
+eia_hourly %>%
+  tail(6) %>%
+  transmute(`Hour start (UTC)` = format(datetime, "%Y-%m-%d %H:%M", tz = "UTC"),
+            `New York time` = format(datetime, "%Y-%m-%d %H:%M %Z", tz = ny_tz),
+            `Electricity demand (MW)` = demand_mw) %>%
+  knitr::kable(digits = 2, caption = "Table 7. Latest six cleaned EIA hourly records")
+```
+
+### Latest Cleaned Outdoor Temperature Records
+
+The latest six cleaned weather records show hourly average temperatures in Fahrenheit with aligned timestamps.
+
+```{r}
+noaa_hourly %>%
+  tail(6) %>%
+  transmute(`Hour start (UTC)` = format(datetime, "%Y-%m-%d %H:%M", tz = "UTC"),
+            `New York time` = format(datetime, "%Y-%m-%d %H:%M %Z", tz = ny_tz),
+            `Outdoor temperature (°F)` = temperature_f) %>%
+  knitr::kable(digits = 2, caption = "Table 8. Latest six cleaned NOAA hourly records")
+```
+
+### Comparison with Original NYISO Data
+
+The original NYISO files are used only for comparison, not to fill EIA gaps. The five-minute readings are averaged into hourly intervals with at least ten valid readings. Differences can reflect measurement and aggregation methods. Mean absolute error (MAE) measures the average absolute difference between matched EIA and NYISO demand values; correlation measures how closely the two series vary together.
+
+```{r}
+nyiso_files <- list.files("data/raw/NYISO", pattern = "[.]csv$",
+                          recursive = TRUE, full.names = TRUE, ignore.case = TRUE)
+# Extract preserved archives only if the daily CSV files are not already present.
+if (length(nyiso_files) == 0) {
+  nyiso_zips <- list.files("data/raw/NYISO", pattern = "[.]zip$",
+                           full.names = TRUE, recursive = TRUE, ignore.case = TRUE)
+  for (archive in nyiso_zips) unzip(archive, exdir = "data/raw/NYISO")
+  nyiso_files <- list.files("data/raw/NYISO", pattern = "[.]csv$",
+                            recursive = TRUE, full.names = TRUE, ignore.case = TRUE)
+}
+comparison_status <- "Not run: original NYISO files are not available."
+if (length(nyiso_files) > 0) {
+  nyiso_raw <- purrr::map_dfr(nyiso_files, ~ read_csv(
+    .x, col_types = cols(.default = col_character()), show_col_types = FALSE))
+  stopifnot(all(c("Name", "Time Stamp", "Time Zone", "Load") %in% names(nyiso_raw)))
+  nyiso_hourly <- nyiso_raw %>%
+    filter(Name == "N.Y.C.") %>%
+    transmute(datetime = mdy_hms(`Time Stamp`, tz = "UTC", quiet = TRUE) +
+                hours(case_when(`Time Zone` == "EST" ~ 5,
+                                `Time Zone` == "EDT" ~ 4, TRUE ~ NA_real_)),
+              nyiso_mw = suppressWarnings(as.numeric(Load))) %>%
+    filter(!is.na(datetime), is.finite(nyiso_mw), nyiso_mw > 0,
+           datetime >= start_utc, datetime < end_utc) %>%
+    distinct(datetime, nyiso_mw) %>%
+    group_by(datetime) %>%
+    summarise(nyiso_mw = mean(nyiso_mw), .groups = "drop") %>%
+    mutate(datetime = floor_date(datetime, "hour")) %>%
+    group_by(datetime) %>%
+    summarise(nyiso_mw = mean(nyiso_mw), readings = n(), .groups = "drop") %>%
+    filter(readings >= 10)
+  comparison <- inner_join(eia_hourly, nyiso_hourly, by = "datetime")
+  comparison_status <- if (nrow(comparison) > 1) "Completed" else "Review: insufficient overlap"
+  comparison_table <- tibble(
+    Status = comparison_status,
+    `NYISO hours` = nrow(nyiso_hourly),
+    `Matched hours` = nrow(comparison),
+    `EIA-only hours` = nrow(anti_join(eia_hourly, nyiso_hourly, by = "datetime")),
+    `NYISO-only hours` = nrow(anti_join(nyiso_hourly, eia_hourly, by = "datetime")),
+    `Mean difference (MW)` = if (nrow(comparison)) mean(comparison$demand_mw - comparison$nyiso_mw) else NA_real_,
+    `MAE (MW)` = if (nrow(comparison)) mean(abs(comparison$demand_mw - comparison$nyiso_mw)) else NA_real_,
+    Correlation = if (nrow(comparison) > 1) cor(comparison$demand_mw, comparison$nyiso_mw) else NA_real_
+  )
+} else {
+  comparison_table <- tibble(Status = comparison_status)
+}
+knitr::kable(comparison_table, digits = 3, caption = "Table 9. EIA and original NYISO hourly comparison")
+```
+
+## Data Transformation and Integration
+
+Both sources use hour-start UTC timestamps for the same hourly intervals. I join them on UTC to avoid ambiguity during daylight-saving time changes. I then create time variables in New York local time.
+
+```{r}
+electricity_data <- inner_join(eia_hourly, noaa_hourly, by = "datetime") %>%
+  mutate(
+    local_time = with_tz(datetime, ny_tz),
+    hour = hour(local_time),
+    month = month(local_time),
+    weekday = wday(local_time, week_start = 1),
+    weekend = weekday >= 6,
+    season = case_when(
+      month %in% c(12, 1, 2) ~ "Winter",
+      month %in% c(3, 4, 5) ~ "Spring",
+      month %in% c(6, 7, 8) ~ "Summer",
+      TRUE ~ "Fall"
+    )
+  ) %>%
+  arrange(datetime)
+
+stopifnot(nrow(electricity_data) > 0,
+          !anyDuplicated(electricity_data$datetime),
+          all(electricity_data$datetime %in% expected_hours),
+          all(year(electricity_data$local_time) == 2025),
+          !anyNA(electricity_data))
+
+write_csv(electricity_data %>%
+    mutate(datetime = format(datetime, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC"),
+           local_time = format(local_time, "%Y-%m-%dT%H:%M:%S%z", tz = ny_tz)),
+  "data/processed/NYC_Electricity_Weather_2025_Fahrenheit.csv")
+
+electricity_data %>%
+  tail(6) %>%
+  transmute(`Hour start (UTC)` = format(datetime, "%Y-%m-%d %H:%M", tz = "UTC"),
+            `Local time (New York)` = format(local_time, "%Y-%m-%d %H:%M %Z", tz = ny_tz),
+            `Demand (MW)` = demand_mw, `Temperature (°F)` = temperature_f,
+            Hour = hour, Season = season) %>%
+  knitr::kable(digits = 2, caption = "Table 10. Latest six matched hourly records")
+```
+
+### Integration Summary
+
+The coverage tables compare the matched hourly records with the full 2025 calendar and identify which source is missing for each unmatched hour.
+
+```{r}
+coverage_summary <- tibble(
+  expected_hours = length(expected_hours),
+  matched_hours = nrow(electricity_data),
+  missing_hours = expected_hours - matched_hours,
+  coverage_percent = 100 * matched_hours / expected_hours
+)
+
+hour_status <- tibble(datetime = expected_hours) %>%
+  mutate(has_eia = datetime %in% eia_hourly$datetime,
+         has_noaa = datetime %in% noaa_hourly$datetime)
+stopifnot(sum(hour_status$has_eia & hour_status$has_noaa) == nrow(electricity_data))
+knitr::kable(coverage_summary,
+  col.names = c("Expected hours", "Matched hours", "Missing hours", "Coverage (%)"),
+  digits = 2, caption = "Table 11. Hourly coverage after matching EIA and NOAA")
+knitr::kable(tibble(
+  `EIA missing only` = sum(!hour_status$has_eia & hour_status$has_noaa),
+  `NOAA missing only` = sum(hour_status$has_eia & !hour_status$has_noaa),
+  `Both missing` = sum(!hour_status$has_eia & !hour_status$has_noaa)),
+  caption = "Table 12. Unmatched hours by source")
+```
+
+Only hours with both measurements are included in the analysis. No missing records are filled.
+
+## Exploratory Data Analysis
+
+This section explores electricity demand by outdoor temperature (°F), season, and time of day.
+
+### Summary Statistics
+
+The following table summarizes the average, minimum, and maximum values of electricity demand and outdoor temperature in the integrated dataset.
+
+```{r}
+summary_data <- electricity_data %>%
+  summarise(
+    Average_Demand = mean(demand_mw),
+    Minimum_Demand = min(demand_mw),
+    Maximum_Demand = max(demand_mw),
+    Average_Temperature = mean(temperature_f),
+    Minimum_Temperature = min(temperature_f),
+    Maximum_Temperature = max(temperature_f)
+  )
+
+knitr::kable(
+  summary_data,
+  col.names = c(
+    "Average demand (MW)", "Minimum demand (MW)", "Maximum demand (MW)",
+    "Average temperature (°F)", "Minimum temperature (°F)",
+    "Maximum temperature (°F)"
+  ),
+  digits = 2,
+  caption = "Table 13. Summary statistics for matched hourly records"
+)
+```
+
+### Temperature and Electricity Demand
+
+The scatterplot displays hourly demand against outdoor temperature and adds a quadratic curve to visualize a possible nonlinear pattern.
+
+```{r}
+#| label: fig-temperature-demand
+#| fig-cap: "Hourly outdoor temperature and electricity demand with a fitted quadratic curve."
+ggplot(
+  electricity_data,
+  aes(x = temperature_f, y = demand_mw)
+) +
+  geom_point(alpha = 0.15, color = "#193b57") +
+  geom_smooth(
+    method = "lm",
+    formula = y ~ x + I(x^2),
+    color = "#159b96"
+  ) +
+  labs(
+    title = "Temperature and Electricity Demand",
+    x = "Outdoor Temperature (°F)",
+    y = "Electricity Demand (MW)"
+  ) +
+  theme_minimal(base_size = 12)
+```
+
+The fitted quadratic curve is a descriptive view of how demand changes across the observed temperature range. The adjusted statistical test below evaluates positive curvature.
+
+### Seasonal Relationship
+
+Seasonal comparisons show how the temperature-demand association differs across the four seasons. The fitted slopes summarize the unadjusted change in demand per degree within each season.
+
+```{r}
+#| label: fig-seasonal-demand
+#| fig-cap: "Hourly temperature and electricity demand by season with fitted linear trends."
+ggplot(
+  electricity_data,
+  aes(x = temperature_f, y = demand_mw, color = season)
+) +
+  geom_point(alpha = 0.15) +
+  geom_smooth(method = "lm", formula = y ~ x) +
+  facet_wrap(~ season) +
+  labs(
+    title = "Temperature and Demand by Season",
+    x = "Temperature (°F)",
+    y = "Electricity Demand (MW)"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none")
+```
+
+```{r}
+seasonal_slopes <- electricity_data %>%
+  group_by(season) %>%
+  summarise(slope = unname(coef(lm(demand_mw ~ temperature_f))[2]),
+            observations = n(), .groups = "drop")
+knitr::kable(seasonal_slopes, col.names = c("Season", "Slope (MW/°F)", "Hours"),
+             digits = 2, caption = "Table 14. Descriptive linear temperature slopes by season")
+```
+
+The seasonal slopes describe the average unadjusted relationship within each season. A positive slope means higher demand at higher temperatures; a negative slope means the opposite.
+
+### Hourly Electricity Demand
+
+Hourly averages are grouped by local clock hour and season to identify daily demand patterns and peak periods.
+
+```{r}
+#| label: fig-hourly-demand
+#| fig-cap: "Average electricity demand by local hour and season."
+hourly_summary <- electricity_data %>%
+  group_by(hour, season) %>%
+  summarise(
+    average_demand = mean(demand_mw),
+    .groups = "drop"
+  )
+
+ggplot(
+  hourly_summary,
+  aes(x = hour, y = average_demand, color = season)
+) +
+  geom_line(linewidth = 1.1) +
+  scale_x_continuous(breaks = seq(0, 23, 3)) +
+  labs(
+    title = "Electricity Demand by Time of Day",
+    x = "Hour of the Day",
+    y = "Average Demand (MW)",
+    color = "Season"
+  ) +
+  theme_minimal(base_size = 12)
+```
+
+```{r}
+peak_hours <- hourly_summary %>% group_by(season) %>%
+  slice_max(average_demand, n = 1, with_ties = FALSE) %>% ungroup()
+knitr::kable(peak_hours, col.names = c("Hour (New York)", "Season", "Average demand (MW)"),
+             digits = 2, caption = "Table 15. Peak average demand hour by season")
+```
+
+The table identifies the hour with the highest average demand in each season. These are local clock hours, not UTC.
+
+### Hot, Mild, and Cold Weather
+
+The observations are grouped into cold, mild, and hot conditions using the defined temperature thresholds. Average demand in each group provides a descriptive comparison of temperature extremes.
+
+```{r}
+#| label: fig-weather-demand
+#| fig-cap: "Average electricity demand by cold, mild, and hot weather conditions."
+weather_summary <- electricity_data %>%
+  mutate(
+    weather = case_when(
+      temperature_f < 41 ~ "Cold",
+      temperature_f > 77 ~ "Hot",
+      TRUE ~ "Mild"
+    ),
+    weather = factor(
+      weather,
+      levels = c("Cold", "Mild", "Hot")
+    )
+  ) %>%
+  group_by(weather) %>%
+  summarise(
+    average_demand = mean(demand_mw),
+    observations = n(),
+    .groups = "drop"
+  )
+
+ggplot(
+  weather_summary,
+  aes(x = weather, y = average_demand, fill = weather)
+) +
+  geom_col(width = 0.65) +
+  geom_text(
+    aes(label = round(average_demand)),
+    vjust = -0.5
+  ) +
+  scale_fill_manual(
+    values = c(
+      "Cold" = "#3498db",
+      "Mild" = "#159b96",
+      "Hot" = "#e67e22"
+    )
+  ) +
+  scale_y_continuous(
+    expand = expansion(mult = c(0, 0.12))
+  ) +
+  labs(
+    title = "Average Demand by Weather Condition",
+    x = "Weather Condition",
+    y = "Average Electricity Demand (MW)"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none")
+```
+
+```{r}
+knitr::kable(weather_summary, col.names = c("Weather condition", "Average demand (MW)", "Hours"),
+             digits = 2, caption = "Table 16. Demand by temperature group: cold < 41°F, hot > 77°F, otherwise mild")
+```
+
+The average demand values compare the three temperature groups without adjusting for season or time of day.
+
+## Statistical Hypothesis Testing
+
+A quadratic regression model tests for positive curvature while controlling for hour, season, and weekend status. Newey-West adjusted standard errors account for heteroskedasticity (unequal error variance) and autocorrelation (dependence between observations over time). The adjustment uses 24 observation lags. Missing hours mean these lags are approximately, rather than always exactly, 24 clock hours.
+
+```{r}
+hypothesis_model <- lm(
+  demand_mw ~ temperature_f + I(temperature_f^2) +
+    factor(hour) + season + weekend,
+  data = electricity_data
+)
+
+# Adjust standard errors for hourly dependence
+robust_results <- coeftest(
+  hypothesis_model,
+  vcov. = NeweyWest(
+    hypothesis_model,
+    lag = 24,
+    prewhite = FALSE
+  )
+)
+
+quadratic_term <- robust_results["I(temperature_f^2)", ]
+
+# One-sided hypothesis test
+p_value <- pt(
+  quadratic_term[3],
+  df = df.residual(hypothesis_model),
+  lower.tail = FALSE
+)
+
+hypothesis_result <- tibble(
+  Quadratic_Coefficient = quadratic_term[1],
+  Robust_SE = quadratic_term[2],
+  Test_Statistic = quadratic_term[3],
+  P_Value = p_value,
+  Significance_Level = 0.05,
+  Decision = if_else(
+    p_value < 0.05,
+    "Reject H0",
+    "Fail to reject H0"
+  )
+)
+
+hypothesis_display <- hypothesis_result %>%
+  mutate(P_Value = format.pval(P_Value, digits = 3, eps = 0.0001))
+
+knitr::kable(
+  hypothesis_display,
+  col.names = c(
+      "Quadratic coefficient (MW/°F²)", "Robust standard error (MW/°F²)",
+    "t statistic", "One-sided p-value", "Significance level", "Decision"
+  ),
+  digits = 5,
+  caption = "Table 17. One-sided test for positive quadratic curvature"
+)
+```
+
+The estimated quadratic coefficient is **`r round(hypothesis_result$Quadratic_Coefficient, 5)` MW/°F²**. At the 5% level, the test **`r if_else(hypothesis_result$P_Value < 0.05, "rejects", "does not reject")`** the null hypothesis of no positive quadratic relationship.
+
+### Minimum Demand Temperature
+
+The minimum of the fitted quadratic curve is calculated from its temperature coefficients. The table checks whether this estimated temperature falls within the observed range.
+
+```{r}
+b1 <- coef(hypothesis_model)["temperature_f"]
+b2 <- coef(hypothesis_model)["I(temperature_f^2)"]
+
+minimum_temperature <- if (b2 > 0) -b1 / (2 * b2) else NA_real_
+
+knitr::kable(
+  tibble(
+    Minimum_Demand_Temperature = minimum_temperature,
+    Within_Observed_Range = between(
+      minimum_temperature,
+      min(electricity_data$temperature_f),
+      max(electricity_data$temperature_f)
+    )
+  ),
+  col.names = c("Estimated minimum-demand temperature (°F)", "Within observed range"),
+  digits = 2,
+  caption = "Table 18. Estimated temperature at the quadratic curve minimum"
+)
+```
+
+A positive quadratic coefficient alone does not establish a U-shape over the observed range. An estimated minimum inside that range is also needed.
+
+## Regression Models
+
+Four regression models are developed to study the relationship between temperature and electricity demand.
+
+For this project, I applied quadratic and piecewise regression as new analytical techniques to better understand the nonlinear relationship between outdoor temperature and electricity demand. Quadratic regression includes a squared temperature term to represent curvature. Piecewise regression estimates separate temperature sensitivities below and above a fixed reference temperature. The models are fitted using ordinary least squares (OLS), which minimizes the sum of squared residuals. The first 80% of matched observations are used for training and the final 20% for testing in chronological order.
+
+```{r}
+knitr::kable(
+  tibble(
+    Model = c("Model 1", "Model 2", "Model 3", "Model 4"),
+    Description = c(
+      "Simple linear regression",
+      "Quadratic regression",
+      "Quadratic regression with time variables",
+      "Piecewise regression for temperatures below and above 64.4°F"
+    )
+  ),
+  caption = "Table 19. Regression models compared in this study"
+)
+```
+
+```{r}
+# Split data in chronological order
+split_index <- floor(0.80 * nrow(electricity_data))
+
+train_data <- electricity_data[1:split_index, ]
+test_data <- electricity_data[
+  (split_index + 1):nrow(electricity_data), 
+]
+
+# Model 1
+model1 <- lm(
+  demand_mw ~ temperature_f,
+  data = train_data
+)
+
+# Model 2
+model2 <- lm(
+  demand_mw ~ temperature_f + I(temperature_f^2),
+  data = train_data
+)
+
+# Model 3
+model3 <- lm(
+  demand_mw ~ temperature_f + I(temperature_f^2) +
+    factor(hour) + season + weekend,
+  data = train_data
+)
+
+# Model 4
+model4 <- lm(
+  demand_mw ~ I(pmax(64.4 - temperature_f, 0)) +
+    I(pmax(temperature_f - 64.4, 0)) +
+    factor(hour) + season + weekend,
+  data = train_data
+)
+```
+
+### Temperature Regression Coefficients
+
+The next table reports temperature coefficients from models fit on the training data. Standard errors and p-values in this descriptive table are conventional OLS estimates; the formal inference uses Newey-West standard errors.
+
+```{r}
+temperature_coefficients <- bind_rows(
+  broom::tidy(model1) %>% mutate(Model = "Linear"),
+  broom::tidy(model2) %>% mutate(Model = "Quadratic"),
+  broom::tidy(model3) %>% mutate(Model = "Multiple quadratic"),
+  broom::tidy(model4) %>% mutate(Model = "Piecewise")
+) %>%
+  filter(term != "(Intercept)", str_detect(term, "temperature_f")) %>%
+  transmute(
+    Model,
+    Predictor = case_when(
+      term == "temperature_f" ~ "Temperature (°F)",
+      term == "I(temperature_f^2)" ~ "Temperature squared (°F²)",
+      str_detect(term, "64.4 - temperature_f") ~ "Degrees below 64.4°F",
+      str_detect(term, "temperature_f - 64.4") ~ "Degrees above 64.4°F",
+      TRUE ~ term
+    ),
+    Estimate = estimate,
+    `Standard error` = std.error,
+    `p-value` = if_else(
+      p.value < 0.0001,
+      "<0.0001",
+      formatC(p.value, format = "f", digits = 4)
+    )
+  )
+
+knitr::kable(
+  temperature_coefficients,
+  col.names = c(
+    "Model", "Temperature term", "Estimate (MW per term unit)",
+    "Standard error", "p-value"
+  ),
+  digits = 4,
+  caption = "Table 20. Temperature coefficients estimated from the training data"
+)
+```
+
+### Temperature Sensitivity
+
+The piecewise model is fitted to all matched hours to estimate demand changes on each side of 64.4°F while adjusting for hour, season, and weekend status. A 95% confidence interval (CI) describes the uncertainty of each estimated slope. A separate statistical contrast compares the two slopes.
+
+```{r}
+# Fit heating and cooling model using all observations
+sensitivity_model <- lm(
+  demand_mw ~ I(pmax(64.4 - temperature_f, 0)) + I(pmax(temperature_f - 64.4, 0)) +
+    factor(hour) + season + weekend,
+  data = electricity_data
+)
+
+sensitivity_vcov <- NeweyWest(sensitivity_model, lag = 24, prewhite = FALSE)
+sensitivity_coef <- unname(coef(sensitivity_model)[2:3])
+sensitivity_se <- sqrt(diag(sensitivity_vcov)[2:3])
+sensitivity <- tibble(
+  Condition = c("Below 64.4°F", "Above 64.4°F"),
+  Demand_Change_MW = sensitivity_coef,
+  lower = sensitivity_coef - 1.96 * sensitivity_se,
+  upper = sensitivity_coef + 1.96 * sensitivity_se
+)
+
+knitr::kable(
+  sensitivity,
+  col.names = c("Temperature range", "Slope (MW/°F)", "95% CI lower", "95% CI upper"),
+  digits = 2,
+  caption = "Table 21. Piecewise temperature sensitivity using all matched hours"
+)
+```
+
+Below 64.4°F, the slope is per 1°F decrease in temperature. Above 64.4°F, it is per 1°F increase. These are adjusted associations, not causal effects. The 64.4°F threshold is a fixed analytical reference, not an estimated optimum.
+
+```{r}
+contrast <- rep(0, length(coef(sensitivity_model)))
+contrast[2:3] <- c(-1, 1)
+slope_difference <- drop(contrast %*% coef(sensitivity_model))
+slope_difference_se <- sqrt(drop(contrast %*% sensitivity_vcov %*% contrast))
+slope_difference_p <- 2 * pnorm(-abs(slope_difference / slope_difference_se))
+knitr::kable(tibble(`Hot minus cold slope (MW/°F)` = slope_difference,
+                    `95% CI lower` = slope_difference - 1.96 * slope_difference_se,
+                    `95% CI upper` = slope_difference + 1.96 * slope_difference_se,
+                    `Two-sided p-value` = format.pval(slope_difference_p, digits = 3, eps = 0.0001)),
+             digits = 2, caption = "Table 22. Adjusted hot-versus-cold sensitivity comparison")
+```
+
+## Model Evaluation and Comparison
+
+The models are compared using the coefficient of determination (R²), root mean square error (RMSE), and MAE. R² measures performance relative to a mean-based baseline; a negative test R² indicates worse performance than the test-set mean baseline. RMSE gives greater weight to large prediction errors, while MAE measures the average absolute prediction error. Both error metrics are expressed in MW, and lower values indicate better predictions.
+
+```{r}
+evaluate_model <- function(model, model_name) {
+  train_prediction <- predict(model, newdata = train_data)
+  test_prediction <- predict(model, newdata = test_data)
+  train_actual <- train_data$demand_mw
+  test_actual <- test_data$demand_mw
+
+  tibble(
+    Model = model_name,
+    R_Squared = summary(model)$r.squared,
+    Test_R_Squared = 1 - sum((test_actual - test_prediction)^2) /
+      sum((test_actual - mean(test_actual))^2),
+    Train_RMSE = sqrt(mean((train_actual - train_prediction)^2)),
+    Train_MAE = mean(abs(train_actual - train_prediction)),
+    RMSE = sqrt(mean((test_actual - test_prediction)^2)),
+    MAE = mean(abs(test_actual - test_prediction))
+  )
+}
+
+model_results <- bind_rows(
+  evaluate_model(model1, "Linear"),
+  evaluate_model(model2, "Quadratic"),
+  evaluate_model(model3, "Multiple Quadratic"),
+  evaluate_model(model4, "Piecewise")
+) %>%
+  arrange(RMSE)
+
+knitr::kable(
+  model_results,
+  col.names = c(
+    "Model", "Train R²", "Test R²", "Train RMSE (MW)",
+    "Train MAE (MW)", "Test RMSE (MW)", "Test MAE (MW)"
+  ),
+  digits = c(0, 3, 3, 2, 2, 2, 2),
+  align = c("l", rep("r", 6)),
+  caption = "Table 23. Model performance on training and chronological test data"
+)
+```
+
+The test set is the final 20% of matched observations in time order, mainly representing the later months of 2025. The model with the lowest test RMSE is **`r model_results$Model[1]`** (`r round(model_results$RMSE[1], 2)` MW). This comparison describes prediction error on the held-out period, not causal effects.
+
+### Model Performance
+
+The chart compares test RMSE across the four models. The diagnostic table summarizes the chronological split and lag-1 residual correlation, which measures the association between model errors in consecutive hours.
+
+```{r}
+#| label: fig-model-rmse
+#| fig-cap: "Chronological test RMSE for the four regression models; lower values indicate better performance."
+ggplot(
+  model_results,
+  aes(y = reorder(Model, -RMSE), x = RMSE)
+) +
+  geom_col(fill = "#159b96", width = 0.60) +
+  geom_text(
+    aes(label = formatC(RMSE, format = "f", digits = 2, big.mark = ",")),
+    hjust = -0.12,
+    size = 3.6
+  ) +
+  scale_x_continuous(
+    labels = scales::label_comma(),
+    expand = expansion(mult = c(0, 0.22))
+  ) +
+  labs(
+    title = "Regression Model Performance",
+    subtitle = "Lower test RMSE indicates better performance",
+    y = NULL,
+    x = "Test RMSE (MW)"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.major.y = element_blank(),
+        panel.grid.minor = element_blank(),
+        plot.margin = margin(10, 18, 10, 10))
+```
+
+```{r}
+# Residual dependence using adjacent, truly consecutive UTC hours.
+residual_data <- electricity_data %>% mutate(residual = residuals(hypothesis_model),
+  previous_residual = lag(residual),
+  gap_hours = as.numeric(difftime(datetime, lag(datetime), units = "hours"))) %>%
+  filter(gap_hours == 1)
+residual_lag1 <- cor(residual_data$residual, residual_data$previous_residual)
+diagnostic_summary <- tibble(
+  Metric = c(
+    "Training hours",
+    "Test hours",
+    "Test start (New York)",
+    "Test end (New York)",
+    "Lag-1 residual correlation"
+  ),
+  Value = c(
+    format(nrow(train_data), big.mark = ",", scientific = FALSE, trim = TRUE),
+    format(nrow(test_data), big.mark = ",", scientific = FALSE, trim = TRUE),
+    format(min(test_data$local_time), "%b %d, %Y, %H:%M %Z", tz = ny_tz),
+    format(max(test_data$local_time), "%b %d, %Y, %H:%M %Z", tz = ny_tz),
+    sprintf("%.3f", residual_lag1)
+  )
+)
+
+knitr::kable(
+  diagnostic_summary,
+  align = c("l", "l"),
+  caption = "Table 24. Chronological split and residual dependence"
+)
+```
+
+The test errors compare models using observed temperatures, not future weather forecasts. The residual correlation provides a check of dependence between adjacent hours.
+
+## Electrical Engineering Applications
+
+Understanding the relationship between temperature and electricity demand can help engineers improve load forecasting, identify peak demand periods, and support electrical system planning. These results may also help utilities prepare for extreme weather conditions.
+
+## Limitations
+
+This study uses one year and one airport weather station. Humidity, holidays, building activity, and other factors may affect demand. Missing hours are excluded, and the 64.4°F threshold is fixed. The chronological test set does not represent all seasons equally, so test performance may not generalize to another year. Hourly residuals can be correlated, and the Newey-West adjustment is approximate when hours are missing. The results show associations, not causation.
+
+## Conclusion
+
+This project analyzed **`r format(coverage_summary$matched_hours, big.mark = ",")` matched hours (`r sprintf("%.2f", coverage_summary$matched_hours / 8760 * 100)`% data coverage)** of electricity demand and outdoor temperature in New York City during 2025.
+
+The adjusted one-sided hypothesis test **`r if_else(hypothesis_result$P_Value < 0.05, "rejects", "does not reject")`** the null hypothesis of no positive curvature at the 5% significance level.
+
+The **`r model_results$Model[1]` Regression Model** achieved the lowest test RMSE of **`r sprintf("%.2f", model_results$RMSE[1])` MW**, making it the best-performing model among those evaluated.
+
+### Answers to the Research Questions
+
+The following table presents the six original research questions and their quantitative answers based on the analysis.
+
+```{r}
+fmt <- function(x, digits = 2) formatC(x, format = "f", digits = digits)
+weather_means <- setNames(weather_summary$average_demand, as.character(weather_summary$weather))
+linear_rmse <- model_results$RMSE[model_results$Model == "Linear"]
+quadratic_rmse <- model_results$RMSE[model_results$Model == "Quadratic"]
+season_text <- paste(sprintf("%s %s MW in %s",
+  ifelse(seasonal_slopes$slope >= 0, "rose by", "fell by"),
+  fmt(abs(seasonal_slopes$slope), 1), tolower(seasonal_slopes$season)), collapse = ", ")
+peak_text <- paste(sprintf("%02d:00 in %s (%s MW)", peak_hours$hour,
+  tolower(peak_hours$season), fmt(peak_hours$average_demand, 0)), collapse = "; ")
+answers <- tibble(
+  `Research Question` = c(
+    "How much does hourly electricity demand (MW) change with a 1°F change in outdoor temperature in NYC during 2025?",
+    "Does electricity demand increase during extreme temperatures?",
+    "Does demand increase more during hot weather than cold weather?",
+    "How does the temperature-demand relationship vary by season?",
+    "How does electricity demand vary by time of day?",
+    "Does quadratic regression perform better than linear regression?"
+  ),
+  Answer = c(
+    sprintf(paste0("Below 64.4°F, the adjusted model estimates %s MW more demand for each 1°F drop. ",
+                   "Above 64.4°F, it estimates %s MW more for each 1°F rise."),
+            fmt(sensitivity_coef[1], 1), fmt(sensitivity_coef[2], 1)),
+    sprintf("%s Mean demand was %s MW below 41°F, %s MW from 41°F to 77°F, and %s MW above 77°F.",
+            if (all(weather_means[c("Cold", "Hot")] > weather_means["Mild"]))
+              "Yes. Both cold and hot hours had higher average demand than mild hours." else
+              "Demand was not higher at both extremes.",
+            fmt(weather_means["Cold"], 0), fmt(weather_means["Mild"], 0), fmt(weather_means["Hot"], 0)),
+    sprintf("%s The estimated increase in demand per degree was %s MW/°F greater on the %s side of 64.4°F (two-sided p %s).",
+            if (slope_difference_p >= 0.05) "The evidence is inconclusive." else if (slope_difference > 0) "Yes." else "No.",
+            fmt(abs(slope_difference), 1), if (slope_difference >= 0) "hot" else "cold",
+            if (slope_difference_p < 0.0001) "< 0.0001" else paste("=", fmt(slope_difference_p, 4))),
+    paste0("For each 1°F rise in temperature, hourly demand ", season_text,
+           ". These within-season estimates do not adjust for time of day."),
+    paste0("The hour with the highest average demand varied by season. In New York local time, the peaks were ", peak_text, "."),
+    sprintf("%s On the held-out hours, the root mean squared error was %s MW for quadratic regression and %s MW for linear regression. Lower error means better predictions.",
+            if (quadratic_rmse < linear_rmse) "Yes." else if (quadratic_rmse > linear_rmse) "No." else "The models tied.",
+            fmt(quadratic_rmse, 1), fmt(linear_rmse, 1))
+  )
+)
+knitr::kable(answers, caption = "Table 25. Research questions and results")
+```
+
+The adjusted model places the lowest demand near **`r round(minimum_temperature, 1)`°F**. The estimated change per degree is larger on the hot side of the reference temperature. These patterns can inform energy planning, but they do not show that temperature alone causes demand to change.
+
+## References
+
+- U.S. Energy Information Administration (EIA). [Hourly Demand by Subregion](https://www.eia.gov/opendata/browser/electricity/rto/region-sub-ba-data) and [Hourly Electric Grid Monitor methodology](https://www.eia.gov/electricity/930-content/about.html).
+- EIA. [Open Data API documentation](https://www.eia.gov/opendata/documentation.php).
+- NOAA NCEI. [Access Data Service API documentation](https://www.ncei.noaa.gov/access/search/documentation/data-service/).
+- NOAA NCEI. [LCDv2 documentation](https://www.ncei.noaa.gov/oa/local-climatological-data/v2/doc/lcdv2_DOCUMENTATION.pdf) and [Global Historical Climatology Network hourly (GHCNh)](https://www.ncei.noaa.gov/products/global-historical-climatology-network-hourly).
+- New York Independent System Operator (NYISO). [Real-Time Actual Load Data](https://mis.nyiso.com/public/P-58Blist.htm).
+- National Oceanic and Atmospheric Administration (NOAA). [Local Climatological Data, Version 2](https://www.ncei.noaa.gov/products/land-based-station/local-climatological-data).
+- R Core Team. [R: A Language and Environment for Statistical Computing](https://www.r-project.org/).
+- Wickham, H. [ggplot2: Data Visualization](https://ggplot2.tidyverse.org/).
+
+## Artificial Intelligence (AI) Use
+
+ChatGPT and Posit Assistant were used to help organize the project, develop R code, improve the visualizations, and review the written content. I am responsible for reviewing the code, validating the results, and interpreting the findings.

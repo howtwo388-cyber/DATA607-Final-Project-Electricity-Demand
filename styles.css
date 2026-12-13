@@ -1,0 +1,120 @@
+/* DATA 607 - Final Project */
+/* Temperature and Electricity Demand in New York City */
+/* Professional Academic Tables */
+
+/* Color Palette */
+:root {
+  --primary-blue: #193b57;
+  --accent-teal: #159b96;
+  --light-blue: #f1f6fa;
+  --border-color: #dce5ee;
+  --hover-color: #e7f3f5;
+  --text-color: #344f65;
+}
+
+/* Table Structure */
+#quarto-document-content table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  overflow: hidden;
+  margin: 1rem 0 1.5rem;
+  font-size: 0.94rem;
+  box-shadow: 0 3px 12px rgba(20, 40, 60, 0.06);
+}
+
+/* Table Headers */
+#quarto-document-content table thead th {
+  background-color: var(--primary-blue) !important;
+  color: #ffffff !important;
+  font-weight: 600;
+  padding: 13px 15px;
+  text-align: left;
+  border-bottom: 3px solid var(--accent-teal);
+  box-shadow: none !important;
+}
+
+/* Table Cells */
+#quarto-document-content table tbody td {
+  padding: 12px 15px;
+  border-bottom: 1px solid #e5ebf1;
+  background-color: #ffffff !important;
+  color: #243746;
+  box-shadow: none !important;
+  vertical-align: middle;
+}
+
+/* Alternate Row Colors */
+#quarto-document-content table tbody tr:nth-child(even) td {
+  background-color: var(--light-blue) !important;
+}
+
+/* Hover Effect */
+#quarto-document-content table tbody tr:hover td {
+  background-color: var(--hover-color) !important;
+}
+
+/* Last Row */
+#quarto-document-content table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* Table Captions */
+#quarto-document-content .quarto-float-tbl
+.quarto-float-caption,
+#quarto-document-content table caption {
+  color: var(--text-color);
+  font-weight: 600;
+  font-size: 0.91rem;
+  margin-bottom: 8px;
+}
+
+/* Figure Captions */
+#quarto-document-content figcaption {
+  color: var(--text-color);
+  font-size: 0.91rem;
+  font-weight: 500;
+  text-align: center;
+}
+
+/* Section Headings */
+#quarto-document-content h2 {
+  color: var(--primary-blue);
+  border-bottom: 2px solid var(--accent-teal);
+  padding-bottom: 8px;
+  margin-top: 2rem;
+}
+
+/* Subsection Headings */
+#quarto-document-content h3 {
+  color: var(--primary-blue);
+  margin-top: 1.5rem;
+}
+
+/* Hyperlinks */
+#quarto-document-content a {
+  color: #117f7b;
+}
+
+/* Paragraph Formatting */
+#quarto-document-content p {
+  line-height: 1.7;
+  text-align: justify;
+}
+
+/* Mathematical Equations */
+#quarto-document-content .math.display {
+  padding: 12px;
+  margin: 15px 0;
+}
+
+/* Statistical Results */
+.statistical-result {
+  background-color: var(--light-blue);
+  border-left: 4px solid var(--accent-teal);
+  border-radius: 6px;
+  padding: 16px;
+  margin: 18px 0;
+}
